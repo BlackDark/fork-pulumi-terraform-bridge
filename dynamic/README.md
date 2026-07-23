@@ -59,6 +59,62 @@ pulumi package gen-sdk terraform-provider [path/]terraform-provider-[name]
 
 The name of the provider must start with `terraform-provider-`.
 
+### Network mirrors (air-gap / Artifactory)
+
+When downloading registry-based Terraform providers, you can route fetches through a
+[Terraform network mirror](https://developer.hashicorp.com/terraform/cli/config/config-file#network_mirror)
+instead of calling the origin registry’s `.well-known` discovery.
+
+Set `PULUMI_TF_NETWORK_MIRROR_OVERRIDES` to a comma-separated list of entries:
+
+| Entry | Shape | Meaning |
+|-------|--------|---------|
+| Positive | `pattern=https://mirror.example/providers/` | Match → use that mirror base |
+| Deny | `!pattern` | Match → download directly (no mirror) |
+
+Patterns are **Terraform-style address globs** (not Go regexp), matched against the fully
+resolved `hostname/namespace/type` (bare names like `hashicorp/random` resolve to
+`registry.opentofu.org`). Supported forms: exact hostname, `*`, `hostname/ns/*`,
+`hostname/*/*`, shorthands `hashicorp/*` / `*/*` (expand to `registry.terraform.io/...`),
+and `!pattern` deny.
+
+Resolve order: any deny hit → direct; else first matching positive; else normal registry
+discovery. Put specific positives before `*=…`. Commas inside URLs are not supported.
+
+Examples:
+
+```sh
+# Air-gap: everything from one mirror
+export PULUMI_TF_NETWORK_MIRROR_OVERRIDES=\
+'*=https://artifactory.example.com/.../providers/'
+
+# Two registries → same mirror
+export PULUMI_TF_NETWORK_MIRROR_OVERRIDES=\
+'registry.terraform.io=https://artifactory.example.com/.../providers/,registry.opentofu.org=https://artifactory.example.com/.../providers/'
+
+# Catch-all but keep a private host direct
+export PULUMI_TF_NETWORK_MIRROR_OVERRIDES=\
+'!myartifactory.example.com/*,*=https://myartifactory.example.com/.../providers/'
+
+# One path → other mirror; everything else → primary (first-wins, not a deny)
+export PULUMI_TF_NETWORK_MIRROR_OVERRIDES=\
+'registry.terraform.io/evil/*=https://mirror-b.example/providers/,*=https://mirror-a.example/providers/'
+```
+
+**Footgun:** shorthand `hashicorp/*` expands to `registry.terraform.io/hashicorp/*` and does
+**not** match bare `hashicorp/random` (that resolves to OpenTofu’s registry). For TF-only
+mirrors, use fully qualified `registry.terraform.io/...` addresses.
+
+Authenticate mirrors with Terraform-compatible `TF_TOKEN_<host>` env vars (`.` → `_`,
+`-` → `__`). Example: host `artifactory.example.com` → `TF_TOKEN_artifactory_example_com`.
+
+Downloaded providers are still cached under `PULUMI_DYNAMIC_TF_PLUGIN_CACHE_DIR`
+(default `$PULUMI_HOME/dynamic_tf_plugins`).
+
+> Per-package `--provider-mirror` (persisted in parameterized `Value`) is planned as a
+> follow-up; see issue
+> [#3334](https://github.com/pulumi/pulumi-terraform-bridge/issues/3334).
+
 ## Architecture
 
 The `pulumi-terraform-provider` provider works by acquiring and running a Terraform provider, and then acting as

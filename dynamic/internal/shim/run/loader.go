@@ -205,6 +205,33 @@ func (p provider) URL() string { return p.url }
 
 func (p provider) Close() error { return p.close() }
 
+// selectProviderSource chooses MirrorSource vs RegistrySource for downloading a provider.
+//
+// If mirrorURL is non-empty, a MirrorSource at that URL is always returned (Phase 2 flag/Value).
+// If mirrorURL is empty, PULUMI_TF_NETWORK_MIRROR_OVERRIDES is parsed; a matching override
+// produces a MirrorSource, otherwise a RegistrySource is returned.
+func selectProviderSource(
+	ctx context.Context,
+	addr addrs.Provider,
+	mirrorURL string,
+	registryDisco *disco.Disco,
+) (getproviders.Source, error) {
+	if strings.TrimSpace(mirrorURL) != "" {
+		return getproviders.NewMirrorSource(mirrorURL, TFTokenCredentialsFromEnv(), nil)
+	}
+
+	overrides, err := ParseMirrorOverrides(os.Getenv("PULUMI_TF_NETWORK_MIRROR_OVERRIDES"))
+	if err != nil {
+		return nil, err
+	}
+
+	if url, ok := overrides.Resolve(addr); ok {
+		return getproviders.NewMirrorSource(url, TFTokenCredentialsFromEnv(), nil)
+	}
+
+	return getproviders.NewRegistrySource(ctx, registryDisco, nil, getproviders.LocationConfig{}), nil
+}
+
 func getProviderServer(
 	ctx context.Context, addr addrs.Provider, version getproviders.VersionConstraints,
 	registryDisco *disco.Disco,
@@ -235,7 +262,10 @@ func getProviderServer(
 	// We have not found a package that fits our constraints, so we need to download
 	// one.
 
-	source := getproviders.NewRegistrySource(ctx, registryDisco, nil, getproviders.LocationConfig{})
+	source, err := selectProviderSource(ctx, addr, "", registryDisco)
+	if err != nil {
+		return nil, err
+	}
 
 	availableVersions, warnings, err := source.AvailableVersions(ctx, addr)
 	for _, w := range warnings {
